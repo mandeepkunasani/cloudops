@@ -1,0 +1,172 @@
+name: cloudops
+
+x-labels: &demo-labels
+  cloudops.project: platform
+  cloudops.environment: local
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cloudops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cloudops}
+      POSTGRES_DB: ${POSTGRES_DB:-cloudops}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cloudops}"]
+      interval: 5s
+      retries: 20
+    labels: *demo-labels
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+    labels: *demo-labels
+
+  backend:
+    build: ./backend
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cloudops}:${POSTGRES_PASSWORD:-cloudops}@postgres:5432/${POSTGRES_DB:-cloudops}
+      REDIS_URL: redis://redis:6379/0
+      PROMETHEUS_URL: http://prometheus:9090
+      LOKI_URL: http://loki:3100
+      GRAFANA_URL: http://localhost:3001
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      TERRAFORM_TEMPLATES_DIR: /app/terraform
+    volumes:
+      - ./terraform:/app/terraform:ro
+      - ./deploy/kube:/kube:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    ports: ["8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      retries: 10
+    labels: *demo-labels
+
+  frontend:
+    build: ./frontend
+    ports: ["5173:80"]
+    depends_on: [backend]
+    labels: *demo-labels
+
+  demo-app:
+    build:
+      context: ./demo-app
+      args: { APP_VERSION: local-1.0.0 }
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      CHAOS_TOKEN: ${CHAOS_TOKEN:-}
+    ports: ["8081:8000"]
+    labels:
+      cloudops.project: storefront
+      cloudops.environment: local
+
+  loadgen:
+    image: curlimages/curl:8.11.1
+    entrypoint: ["/bin/sh", "/loadgen.sh"]
+    volumes: ["./demo-app/loadgen.sh:/loadgen.sh:ro"]
+    depends_on: [demo-app]
+    labels:
+      cloudops.project: storefront
+      cloudops.environment: local
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    volumes:
+      - ./deploy/prometheus:/etc/prometheus:ro
+      - promdata:/prometheus
+    ports: ["9090:9090"]
+    labels: *demo-labels
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    volumes: ["./deploy/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"]
+    configs:
+      - source: alert_token
+        target: /etc/alertmanager/token
+    ports: ["9093:9093"]
+    labels: *demo-labels
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    command: ["--path.rootfs=/host"]
+    volumes: ["/:/host:ro"]
+    pid: host
+    labels: *demo-labels
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    privileged: true
+    devices: ["/dev/kmsg"]
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    labels: *demo-labels
+
+  loki:
+    image: grafana/loki:3.3.2
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./deploy/loki/loki.yml:/etc/loki/loki.yml:ro
+      - lokidata:/loki
+    ports: ["3100:3100"]
+    labels: *demo-labels
+
+  alloy:
+    image: grafana/alloy:v1.5.1
+    command: ["run", "/etc/alloy/config.alloy", "--server.http.listen-addr=0.0.0.0:12345"]
+    volumes:
+      - ./deploy/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on: [loki]
+    labels: *demo-labels
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.116.1
+    command: ["--config=/etc/otel/config.yaml"]
+    volumes: ["./deploy/otel/config.yaml:/etc/otel/config.yaml:ro"]
+    depends_on: [jaeger]
+    labels: *demo-labels
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.64.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports: ["16686:16686"]
+    labels: *demo-labels
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3001:3000"]
+    depends_on: [prometheus, loki]
+    labels: *demo-labels
+
+configs:
+  alert_token:
+    content: ${ALERT_INGEST_TOKEN:?set ALERT_INGEST_TOKEN in .env}
+
+volumes:
+  pgdata:
+  promdata:
+  lokidata:

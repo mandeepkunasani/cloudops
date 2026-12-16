@@ -1,0 +1,76 @@
+# Triggered by CloudOps (workflow_dispatch). CloudOps only marks a deployment successful when this
+# run concludes with "success" (reported via the workflow_run webhook or API sync).
+name: Deploy
+run-name: "CloudOps deploy ${{ inputs.application }} ${{ inputs.version }} to ${{ inputs.environment }} [${{ inputs.cloudops_token }}]"
+
+on:
+  workflow_dispatch:
+    inputs:
+      application: { required: true, type: string }
+      environment: { required: true, type: string }
+      version: { required: true, type: string, description: "git ref (branch/tag/SHA) to deploy" }
+      namespace: { required: true, type: string, default: demo }
+      deployment: { required: true, type: string, default: demo-app }
+      cloudops_token: { required: true, type: string, description: "correlation id set by CloudOps" }
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy-${{ inputs.application }}-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # DEPLOY_TARGET=kind  -> run on a self-hosted runner on your Mac that can reach the kind cluster
+    # DEPLOY_TARGET=registry (default) -> GitHub-hosted runner, push to GHCR, kubectl via KUBECONFIG_B64 secret
+    runs-on: ${{ vars.DEPLOY_TARGET == 'kind' && 'self-hosted' || 'ubuntu-latest' }}
+    environment: ${{ inputs.environment }}
+    env:
+      TAG: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.version }}" }
+
+      - name: Sanitize image tag
+        run: echo "IMAGE_TAG=$(echo '${{ inputs.version }}' | tr '/' '-' | tr -cd 'A-Za-z0-9._-')" >> "$GITHUB_ENV"
+
+      - name: Smoke-test application code
+        run: python3 -m py_compile demo-app/main.py
+
+      - name: Build image
+        run: docker build -t "cloudops/demo-app:${IMAGE_TAG}" --build-arg APP_VERSION="${IMAGE_TAG}" demo-app
+
+      - name: Load image into kind
+        if: vars.DEPLOY_TARGET == 'kind'
+        run: |
+          kind load docker-image "cloudops/demo-app:${IMAGE_TAG}" --name cloudops
+          echo "IMAGE=cloudops/demo-app:${IMAGE_TAG}" >> "$GITHUB_ENV"
+
+      - name: Push image to GHCR
+        if: vars.DEPLOY_TARGET != 'kind'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          IMG="ghcr.io/${GITHUB_REPOSITORY,,}/demo-app:${IMAGE_TAG}"
+          docker tag "cloudops/demo-app:${IMAGE_TAG}" "$IMG" && docker push "$IMG"
+          echo "IMAGE=$IMG" >> "$GITHUB_ENV"
+
+      - name: Configure kubectl
+        if: vars.DEPLOY_TARGET != 'kind'
+        run: |
+          test -n "${{ secrets.KUBECONFIG_B64 }}" || { echo "::error::KUBECONFIG_B64 secret not set"; exit 1; }
+          mkdir -p ~/.kube && echo "${{ secrets.KUBECONFIG_B64 }}" | base64 -d > ~/.kube/config
+
+      - name: Roll out
+        run: |
+          kubectl -n "${{ inputs.namespace }}" set image "deployment/${{ inputs.deployment }}" app="$IMAGE"
+          kubectl -n "${{ inputs.namespace }}" set env "deployment/${{ inputs.deployment }}" APP_VERSION="${IMAGE_TAG}"
+          kubectl -n "${{ inputs.namespace }}" rollout status "deployment/${{ inputs.deployment }}" --timeout=180s
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl -n "${{ inputs.namespace }}" get pods -o wide || true
+          kubectl -n "${{ inputs.namespace }}" describe deployment "${{ inputs.deployment }}" || true
+          kubectl -n "${{ inputs.namespace }}" get events --sort-by=.lastTimestamp | tail -30 || true

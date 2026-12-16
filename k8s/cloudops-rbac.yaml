@@ -1,0 +1,69 @@
+# Least-privilege identity for CloudOps.
+#  * cluster-wide READ of workloads, events, nodes, namespaces and metrics
+#  * WRITE limited to: scale + rollout-restart (patch) of Deployments in the "demo" namespace only
+#  * no access to Secrets, no exec, no delete
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cloudops-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cloudops
+  namespace: cloudops-system
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cloudops-token
+  namespace: cloudops-system
+  annotations:
+    kubernetes.io/service-account.name: cloudops
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cloudops-readonly
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, nodes, pods, services, events, endpoints]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods, nodes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cloudops-readonly
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cloudops-readonly }
+subjects: [{ kind: ServiceAccount, name: cloudops, namespace: cloudops-system }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cloudops-operator
+  namespace: demo
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [patch]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [get, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cloudops-operator
+  namespace: demo
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: cloudops-operator }
+subjects: [{ kind: ServiceAccount, name: cloudops, namespace: cloudops-system }]

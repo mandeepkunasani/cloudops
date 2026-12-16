@@ -1,0 +1,13 @@
+.env
+deploy/kube/config
+deploy/kube/config.host
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+node_modules/
+frontend/dist/
+.terraform/
+*.tfstate*
+*.tfplan
+docker-compose.override.yml

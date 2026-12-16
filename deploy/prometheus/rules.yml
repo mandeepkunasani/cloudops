@@ -1,0 +1,23 @@
+groups:
+  - name: cloudops-demo
+    rules:
+      - alert: DemoAppDown
+        expr: up{job="demo-app"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "demo-app is down (Alertmanager)"
+          description: "Prometheus cannot scrape demo-app for 1 minute."
+      - alert: DemoAppHighErrorRate
+        expr: 100 * sum(rate(http_requests_total{job="demo-app",status=~"5.."}[2m])) / clamp_min(sum(rate(http_requests_total{job="demo-app"}[2m])), 0.000001) > 10
+        for: 2m
+        labels: { severity: high }
+        annotations:
+          summary: "demo-app 5xx error rate above 10% (Alertmanager)"
+          description: "Error rate is {{ $value | printf \"%.1f\" }}%."
+      - alert: HostMemoryPressure
+        expr: 100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) > 92
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Host memory above 92% (Alertmanager)"

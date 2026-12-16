@@ -1,0 +1,13 @@
+# Overlay: lets the backend container reach a local kind cluster.
+# Usage: ./scripts/kind-up.sh && docker compose -f docker-compose.yml -f docker-compose.kind.yml up -d
+services:
+  backend:
+    environment:
+      KUBECONFIG_PATH: /kube/config
+      KUBE_CONTEXT: cloudops-sa
+      KUBE_ALLOWED_NAMESPACES: demo
+    networks: [default, kind]
+
+networks:
+  kind:
+    external: true
