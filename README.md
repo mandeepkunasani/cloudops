@@ -6,6 +6,16 @@ CloudOps is a cloud infrastructure management platform. Engineering teams use it
 
 ---
 
+## Live demo
+
+| | |
+|---|---|
+| App | https://cloudops-mandeep.netlify.app |
+| API | https://cloudops-api-hb4r.onrender.com (docs at `/docs`) |
+| Demo login | admin@cloudops.local / Admin@12345 |
+
+Hosted on free tiers (Netlify + Render + Neon). The API sleeps when idle, so the first request after a break can take about a minute. The hosted demo has no Kubernetes cluster, Prometheus or GitHub connection, so those panels show "Integration not configured".
+
 ## 1. Honesty rules built into the code
 
 | Area | What CloudOps does |
